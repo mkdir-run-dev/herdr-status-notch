@@ -83,6 +83,7 @@ final class ChipBarManager: NSObject {
         if let button = item.button {
             button.image = composite
             button.imageScaling = .scaleNone
+            button.toolTip = chips.map(\.workspace.label).joined(separator: "  ·  ")
         }
         item.length = total
     }
@@ -125,9 +126,9 @@ final class ChipBarManager: NSObject {
 
     /// 칩 하나를 캡슐 배경 + 대표 상태 점 1개 + 라벨 비트맵으로 그린다.
     /// 점은 worstStatus(주의도순 첫 신호 에이전트) 하나뿐이고 라벨은
-    /// ChipMetrics 폭(예산 계산과 같은 값)으로 잘라 그린다.
+    /// 이번 구성의 라벨 상한(store.chipLabelCap, 선정과 같은 값)으로 잘라 그린다.
     private func renderChip(_ chip: SpaceChip, appearance: NSAppearance) -> NSImage {
-        let label = ChipMetrics.truncatedLabel(chip.workspace.label) as NSString
+        let label = ChipMetrics.truncatedLabel(chip.workspace.label, to: store.chipLabelCap) as NSString
         let labelSize = label.size(withAttributes: ChipMetrics.labelAttributes)
 
         let dot = ChipMetrics.dot

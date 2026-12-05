@@ -14,9 +14,11 @@ enum AppLauncher {
             let wasRunning = !NSRunningApplication
                 .runningApplications(withBundleIdentifier: bundleIdentifier)
                 .isEmpty
-            // Herdr.app은 창을 닫으면(Cmd+W) 프로세스는 살아 있지만 소켓이 사라진다.
+            // Herdr.app은 창을 닫으면(Cmd+W) 프로세스는 살아 있지만 소켓 응답이
+            // 멎는다. 소켓 '파일'은 지워지지 않아 fileExists로는 닫힌 창을 준비됨으로
+            // 오판하므로, 실제로 연결해 봐야 ready다.
             let wasReady = mode != .app
-                || FileManager.default.fileExists(atPath: HerdrAppClient.controlSocketPath)
+                || HerdrAppClient.isListening(atPath: HerdrAppClient.controlSocketPath)
 
             let open = Process()
             // git과 같은 이유로 PATH를 탐색하지 않고 고정 경로를 쓴다.
@@ -47,6 +49,6 @@ enum AppLauncher {
                 .isEmpty
         else { return false }
         return mode != .app
-            || FileManager.default.fileExists(atPath: HerdrAppClient.controlSocketPath)
+            || HerdrAppClient.isListening(atPath: HerdrAppClient.controlSocketPath)
     }
 }

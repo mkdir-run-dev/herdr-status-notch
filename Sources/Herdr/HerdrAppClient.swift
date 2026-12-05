@@ -63,7 +63,7 @@ final class HerdrAppClient: HerdrBackend {
                 }
             }
             guard let core else { return .offline }
-            return Self.buildFallback(core: Array(core.values))
+            return Self.buildFallback(core: Array(core.values), seenDone: Self.seenDoneAddresses())
         }
     }
 
@@ -73,15 +73,16 @@ final class HerdrAppClient: HerdrBackend {
             !NSRunningApplication
                 .runningApplications(withBundleIdentifier: HerdrMode.app.targetBundleIdentifier)
                 .isEmpty,
-            FileManager.default.fileExists(atPath: Self.controlSocketPath)
+            Self.isListening(atPath: Self.controlSocketPath)
         else { return false }
         return windowList() != nil
     }
 
     func focus(workspaceID: String) {
         commandQueue.async {
-            self.withWindow { window in
+            self.activateThenFocus(targetID: workspaceID) { window in
                 guard let space = window.spaces.first(where: { Self.isSpace($0, id: workspaceID) }) else {
+                    Self.logger.notice("App 포커스 생략: 창에 없는 스페이스 \(workspaceID, privacy: .public)")
                     return
                 }
                 self.perform(["space.select", "--id", space.id])
@@ -92,7 +93,7 @@ final class HerdrAppClient: HerdrBackend {
 
     func focus(tabID: String) {
         commandQueue.async {
-            self.withWindow { window in
+            self.activateThenFocus(targetID: tabID) { window in
                 for space in window.spaces {
                     guard
                         let tab = (space.tabs ?? []).first(where: { Self.isTab($0, in: space, id: tabID) })
@@ -102,17 +103,73 @@ final class HerdrAppClient: HerdrBackend {
                     self.focusLead(in: [tab], spaceID: space.id, tabID: tab.id)
                     return
                 }
+                Self.logger.notice("App 포커스 생략: 창에 없는 탭 \(tabID, privacy: .public)")
             }
         }
     }
 
     /// address(t1)가 없는 에이전트는 지목할 대상이 없어 아무 일도 하지 않는다.
-    func focus(agent: AgentSlot) {
-        guard let address = agent.terminalID, !address.isEmpty else { return }
+    func focus(agent slot: AgentSlot) {
+        guard let address = slot.terminalID, !address.isEmpty else { return }
         commandQueue.async {
-            self.perform(["agent.focus", "--terminal", address])
-            Self.logger.notice("App 포커스: agent=\(address, privacy: .public)")
+            // 창이 닫혀 있을 때는 코어에 세션이 살아 있을 때만 GUI를 띄운다.
+            if self.windowList() == nil && !self.coreHasAddress(address) {
+                Self.logger.notice("App 포커스 생략: 어디에도 없는 에이전트 \(address, privacy: .public)")
+                return
+            }
+            AppLauncher.bringToFront(mode: .app) {
+                self.perform(["agent.focus", "--terminal", address])
+                Self.logger.notice("App 포커스: agent=\(address, privacy: .public)")
+            }
         }
+    }
+
+    /// 창 포커스 계열 공통 전주곡. 대상이 없는 상태에서 GUI를 앞으로 가져오면
+    /// 마지막으로 봤던 엉뚱한 스페이스가 그대로 남아 '눌렀는데 다른 프로젝트가
+    /// 뜬' 것처럼 보인다. 그래서 창이 열려 있으면 그 계층에서 바로 가리고,
+    /// 닫혀 있으면 폴백 라벨이 코어에 살아 있을 때만 연다. resolution은 누르는
+    /// 시점의 계층에서 정해야 하므로 withWindow를 유지한다.
+    private func activateThenFocus(
+        targetID: String,
+        _ body: @escaping (WindowList) -> Void
+    ) {
+        if windowList() == nil && !coreHasLabel(targetID) {
+            Self.logger.notice("App 포커스 생략: 어디에도 없는 대상 \(targetID, privacy: .public)")
+            return
+        }
+        AppLauncher.bringToFront(mode: .app) {
+            self.withWindow { window in
+                body(window)
+            }
+        }
+    }
+
+    /// 폴백 ID("where:라벨")가 가리키는 세션이 코어에 아직 살아 있는지.
+    /// 라벨은 스페이스명 단독이거나 "스페이스명 / 탭명"이다.
+    private func coreHasLabel(_ id: String) -> Bool {
+        guard id.hasPrefix(Self.fallbackIDPrefix) else { return true }
+        let label = String(id.dropFirst(Self.fallbackIDPrefix.count))
+        guard let core = coreByAddress() else { return false }
+        return core.values.contains {
+            Self.isLiveSession($0) && Self.matchesLabel($0.whereLabel, label: label)
+        }
+    }
+
+    private func coreHasAddress(_ address: String) -> Bool {
+        guard let core = coreByAddress() else { return false }
+        return core.values.contains {
+            $0.address == address && Self.isLiveSession($0)
+        }
+    }
+
+    private static func isLiveSession(_ terminal: CoreTerminal) -> Bool {
+        guard let status = terminal.status, !status.isEmpty else { return false }
+        return terminal.state != "finished"
+    }
+
+    private static func matchesLabel(_ whereLabel: String?, label: String) -> Bool {
+        guard let whereLabel else { return false }
+        return whereLabel == label || whereLabel.hasPrefix(label + " / ")
     }
 
     /// 확인이 필요하거나 작업 중인 에이전트가 있으면 그 pane으로 옮긴다. 스페이스·탭 선택만으로는
@@ -237,10 +294,32 @@ final class HerdrAppClient: HerdrBackend {
         return HerdrSnapshotResult(agents: agents, workspaces: workspaces, tabs: tabs, connection: .ok)
     }
 
+    /// Herdr 창이 본 기록으로 남긴 done 터미널 주소들(view.json의 attention).
+    /// done은 사용자가 보면 idle이 되는데 그 사실은 창 쪽에만 있어서, 코어만
+    /// 읽으면 본 적 있는 완료가 다시 알림으로 뜬다. 파일을 못 읽으면 빈 집합이다.
+    private static func seenDoneAddresses() -> Set<String> {
+        let path = (controlSocketPath as NSString).deletingLastPathComponent + "/view.json"
+        guard
+            let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+            let view = try? JSONDecoder().decode(ViewFile.self, from: data)
+        else { return [] }
+        return Set(view.attention.compactMap { $0.value.word == "done" && $0.value.seen == true ? $0.key : nil })
+    }
+
+    private struct ViewFile: Decodable {
+        let attention: [String: Attention]
+
+        struct Attention: Decodable {
+            let word: String?
+            let seen: Bool?
+        }
+    }
+
     /// 창이 닫혀 있을 때 코어 목록만으로 만드는 축소 계층. 코어는 스페이스·탭 ID를
     /// 주지 않아 `where` 라벨("스페이스명 / 탭명")으로 묶고 그 라벨을 ID로 쓴다.
     /// 클릭은 누르는 시점에 열린 창에서 라벨로 실제 대상을 다시 찾는다.
-    static func buildFallback(core: [CoreTerminal]) -> HerdrSnapshotResult {
+    /// seenDone(이미 본 done)은 창이 보여 주는 대로 idle로 낮춘다.
+    static func buildFallback(core: [CoreTerminal], seenDone: Set<String>) -> HerdrSnapshotResult {
         var tabNumbers: [String: Int] = [:]
         var agents: [AgentSlot] = []
         var workspaces: [WorkspaceInfo] = []
@@ -267,7 +346,9 @@ final class HerdrAppClient: HerdrBackend {
                 AgentSlot(
                     name: nil,
                     agent: $0.agent,
-                    agentStatus: $0.status ?? "",
+                    agentStatus: seenDone.contains($0.address) && $0.status == AgentStatus.done.rawValue
+                        ? AgentStatus.idle.rawValue
+                        : $0.status ?? "",
                     cwd: $0.cwd,
                     focused: false,
                     terminalID: $0.address,

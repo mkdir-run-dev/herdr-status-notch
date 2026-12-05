@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import os
 import SwiftUI
@@ -8,10 +9,20 @@ import SwiftUI
 final class SlotStore: ObservableObject {
     /// 메뉴바에 놓는 칩 상한. 초과분은 overflowCount로만 알린다.
     static let maxChips = 8
-    /// 칩 폭 합계 예산(pt). 개수 상한과 병용해 어느 쪽이든 먼저 차면
-    /// 그 칩부터는 드롭다운 스페이스 지도로 넘긴다. 라벨이 길어 개수만
-    /// 세면 메뉴바를 물리적으로 넘칠 수 있어 폭도 잰다.
-    static let maxChipsWidth: CGFloat = 480
+    /// 칩 폭 합계 예산의 바닥(pt). 노치 왼쪽 메뉴바 영역이 좁은 디스플레이 기준이다.
+    static let minChipsWidth: CGFloat = 480
+    /// 노치가 없는 화면에서 앱 메뉴·우측 상태 항목 자리로 비워 두는 폭(pt).
+    private static let wideScreenReserve: CGFloat = 1100
+    /// 칩 폭 합계 예산(pt). 노치가 있는 화면은 바닥을 쓰고 없는 화면은 여유를
+    /// 더 쓴다. 여러 화면이 있으면 가장 좁은 쪽에 맞춘다.
+    static var maxChipsWidth: CGFloat {
+        NSScreen.screens.map(chipBudget).min() ?? minChipsWidth
+    }
+
+    private static func chipBudget(for screen: NSScreen) -> CGFloat {
+        guard screen.auxiliaryTopLeftArea == nil else { return minChipsWidth }
+        return max(minChipsWidth, screen.frame.width - wideScreenReserve)
+    }
     static let pollInterval: TimeInterval = 0.7
     static let notchPanelEnabledKey = "notchPanelEnabled"
     static let notchPanelWidthKey = "notchPanelWidth"
@@ -24,10 +35,15 @@ final class SlotStore: ObservableObject {
 
     private static let logger = Logger(subsystem: "local.herdr.statusnotch", category: "store")
 
-    /// 전체 스페이스(잠든 스페이스 포함). 드롭다운 전체 목록용. number순.
+    /// 전체 스페이스(잠든 스페이스 포함). 드롭다운·노치 패널 목록용.
+    /// 신호 스페이스가 주의도순으로 앞에 오고 잠든 스페이스가 뒤에 온다.
     @Published private(set) var spaces: [SpaceChip] = []
     /// 메뉴바에 실제로 보이는 칩. worstRank 오름차순, 동률은 number순, 상한 8.
     @Published private(set) var chips: [SpaceChip] = []
+    /// 이번 칩 구성에서 라벨에 허용한 폭 상한(pt). 보이는 스페이스가 많으면
+    /// 라벨을 줄여서라도 전원을 메뉴바에 세우기 위해 좁아진다. 선정과
+    /// 렌더링(ChipBarManager)이 같은 값을 써야 폭 계산이 어긋나지 않는다.
+    @Published private(set) var chipLabelCap: CGFloat = CGFloat(ChipMetrics.maxLabelWidth)
     /// 보이는 스페이스 중 칩 상한을 넘은 개수. 드롭다운에 "+N more"로 표시한다.
     @Published private(set) var overflowCount = 0
     /// 전체 idle 에이전트 평탄 목록. 드롭다운 대기 섹션용.
@@ -212,23 +228,33 @@ final class SlotStore: ObservableObject {
                     }
                 return SpaceChip(workspace: workspace, agents: members, tabs: tabs)
             }
-
-        let visible = spaces
-            .filter { $0.isVisible }
+            // 드롭다운·노치 패널도 칩과 같은 주의도를 따른다. 잠든 스페이스는
+            // worstRank가 Int.max라 자연히 맨 뒤로 밀린다.
             .sorted {
                 $0.worstRank == $1.worstRank
                     ? $0.workspace.number < $1.workspace.number
                     : $0.worstRank < $1.worstRank
             }
+
+        // spaces가 이미 주의도순이라 칩 선정은 순서대로 채기만 한다.
+        let visible = spaces.filter { $0.isVisible }
+        // 칩이 잘려 사라지지 않게, 들어가야 할 칩 전체가 예산 안에 맞는 가장
+        // 넓은 라벨 상한을 쓴다.
+        let budget = Self.maxChipsWidth
+        chipLabelCap = ChipMetrics.labelCap(
+            labels: visible.prefix(Self.maxChips).map(\.workspace.label),
+            budget: budget
+        )
+
         // 주의도순(blocked → done → working)으로 채우며 개수·폭 예산 중 먼저 넘는 쪽에서 끊는다.
         // 폭 계산은 렌더링(ChipMetrics)과 같은 식으로, 잘린 라벨 기준으로
         // 잰다. 중간에 예산을 넘는 칩이 나오면 그대로 멈춘다(심각도가
         // 낮은 칩을 위해 높은 칩을 건너뛰지 않는다).
         var selected: [SpaceChip] = []
-        var remaining = Self.maxChipsWidth
+        var remaining = budget
         for chip in visible where selected.count < Self.maxChips {
             let width = ChipMetrics.chipWidth(
-                label: ChipMetrics.truncatedLabel(chip.workspace.label),
+                label: ChipMetrics.truncatedLabel(chip.workspace.label, to: chipLabelCap),
                 hasDot: chip.worstStatus != nil
             )
             if width > remaining { break }
@@ -302,7 +328,9 @@ final class SlotStore: ObservableObject {
 
     // focus 계열은 명령에 앞서 모드의 GUI를 앞으로 끌어온다. 창이 닫혀 있거나
     // 앱이 꺼져 있으면 포커스 명령이 소켓 전환으로만 끝나 아무 창도 보이지
-    // 않기 때문이다.
+    // 않기 때문이다. 단 App 백엔드는 예외다 — 대상을 확인한 뒤 스스로 GUI를
+    // 띄운다. 대상 없는 활성화는 마지막으로 봤던 엉뚱한 스페이스를 그대로
+    // 보여 주고, 그게 '눌렀는데 다른 프로젝트가 뜬다'로 읽힌다.
     func focusWorkspace(_ id: String) {
         launch { $0.focus(workspaceID: id) }
     }
@@ -313,6 +341,10 @@ final class SlotStore: ObservableObject {
 
     private func launch(_ action: @escaping (any HerdrBackend) -> Void) {
         let backend = self.backend
+        guard mode == .tui else {
+            action(backend)
+            return
+        }
         AppLauncher.bringToFront(mode: mode) {
             action(backend)
         }
