@@ -14,8 +14,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.herdr.statusnotch
         PRODUCT_NAME: HerdrStatusNotch
-        MARKETING_VERSION: "0.3.1"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "0.3.2"
+        CURRENT_PROJECT_VERSION: "5"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
         # 로컬 빌드 전용이라 ad-hoc 서명으로 충분하다.
@@ -34,6 +34,19 @@ targets:
         # 단일 출처다. plist 값은 변수로 연결해 여기서 따로 관리하지 않는다.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+  HerdrStatusNotchTests:
+    type: bundle.unit-test
+    platform: macOS
+    # 테스트 중 메뉴바 앱을 띄우거나 실제 Herdr를 폴링하지 않는다.
+    sources:
+      - Tests
+      - path: Sources/Herdr
+        excludes: [SlotStore.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.herdr.statusnotch.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
 schemes:
   HerdrStatusNotch:
     build:
@@ -41,5 +54,8 @@ schemes:
         HerdrStatusNotch: all
     run:
       config: Debug
+    test:
+      targets:
+        - HerdrStatusNotchTests
     archive:
       config: Release

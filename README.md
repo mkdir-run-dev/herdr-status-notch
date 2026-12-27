@@ -33,7 +33,7 @@ macOS 시맨틱 색을 그대로 쓴다.
 **요구 사항**: macOS 14.0 이상 + 지켜볼 모드의 구성 요소. **Herdr TUI**(기본값): `herdr` CLI (`PATH` 또는 `~/.local/bin/herdr`) + Rex (herdr GUI). **Herdr App**: [Herdr.app](https://herdr.dev/)과 함께 설치되는 `herdr-app`·`hc` (`~/.local/bin`). 상태 표시는 CLI만으로 동작하지만 칩·패널 클릭의 포커스 이동 대상은 각 모드의 GUI다.
 
 ### Release에서 설치
-1. Release에서 `.zip`을 내려받아 압축을 푼다.
+1. [최신 릴리스](https://github.com/mkdir-run-dev/herdr-status-notch/releases/latest)에서 `HerdrStatusNotch-버전.zip`을 내려받아 압축을 푼다.
 2. `HerdrStatusNotch.app`을 `/Applications/`로 옮긴다.
 3. ad-hoc 서명 앱이라 첫 실행 시 게이트키퍼 경고가 뜬다. **우클릭 → 열기**로 한 번 허용하면 이후 더블클릭으로 실행된다.
 
@@ -48,6 +48,12 @@ cp -R ~/Library/Developer/Xcode/DerivedData/HerdrStatusNotch-*/Build/Products/De
 ```
 
 Xcode에서 직접 실행하려면 `xcodegen generate` 후 `HerdrStatusNotch.xcodeproj`를 열면 된다(`.xcodeproj`는 생성 산출물이라 저장소에 넣지 않는다).
+
+스페이스 목록과 포커스 선택 테스트는 실제 Herdr 세션을 건드리지 않고 실행할 수 있다.
+
+```bash
+xcodebuild -project HerdrStatusNotch.xcodeproj -scheme HerdrStatusNotch -destination 'platform=macOS' test
+```
 
 ## 권한 및 설정
 
@@ -82,6 +88,7 @@ Herdr App 모드는 1순위가 pane 이름, 2순위가 `hc get`의 터미널 제
 - **선택·영속**: 드롭다운의 모드 픽커(`UserDefaults(herdrMode)`, 기본값 `tui`)다. 바꾸면 즉시 다시 폴링한다.
 - **1회 전환 제안**: 선택한 모드가 오프라인인데 반대 모드가 실제로 응답하면 오른쪽 위에 비활성화 팝업을 띄운다. 오프라인 동안 2초 간격으로 감지하고, 정상일 때는 다른 모드를 살피지 않는다. 제안은 실행 세션당 한 번만 뜨고, 드롭다운에서 직접 모드를 고른 세션에서는 띄우지 않는다.
 - **Herdr App 수집**: `herdr-app ls`로 스페이스 > 탭 > 터미널(상태·에이전트 종류·pane ID)을 얻고 `hc ls`가 cwd를 보강한다. 에이전트가 아닌 일반 셸(상태 없음)은 제외하고, 원격 스페이스는 로컬 git을 돌리지 않는다.
+- **Herdr App 서브에이전트**는 `sub_agents`에 객체나 터미널 주소로 올 수 있다. 로컬 주소만 있으면 `hc ls`에서 상태를 찾아 상위 탭에 반영한다. 해석할 수 없는 항목은 건너뛰므로 다른 스페이스와 탭으로 계속 이동할 수 있다.
 - **Herdr App 클릭 이동**: 스페이스·탭을 보여 준 뒤 그 안의 에이전트 중 `blocked` → `working` → `done` → `unknown` 순으로 먼저 오는 pane으로 포커스를 옮긴다. 스페이스·탭 선택만으로는 창 안 pane 포커스가 바뀌지 않기 때문이다. 전원 `idle`이면 창이 기억하는 포커스를 유지한다.
 - **창이 닫힌 Herdr.app**: 코어가 터미널을 계속 돌리므로 코어 소켓이 살아 있으면 `hc ls`만으로 상태를 유지한다. 이때는 `where` 라벨("스페이스명 / 탭명")으로 묶은 축소 계층으로 보인다. Herdr는 사용자가 본 `done`을 `idle`로 바꾸는데 그 기록(`view.json`의 `attention`)은 창 쪽에만 있어서 함께 읽고, 이미 본 `done`은 창을 켰을 때처럼 잠긴 스페이스로 그린다. 클릭하면 창을 연 뒤 라벨로 실제 스페이스·탭을 찾아 이동하고, 코어에도 없는 대상이면 창을 띄우지 않는다. 폴링이 코어를 시작시키지는 않는다.
 

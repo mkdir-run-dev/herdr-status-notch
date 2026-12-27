@@ -58,7 +58,11 @@ final class HerdrAppClient: HerdrBackend {
             let core = coreByAddress()
             if let window = windowList() {
                 let hasCore = core != nil
-                return Self.build(window: window, core: core ?? [:]) { terminalID in
+                let needsCoreStatus = window.spaces.contains { space in
+                    !space.isRemote && (space.tabs ?? []).contains(where: \.hasSubAgents)
+                }
+                let seenDone = hasCore && needsCoreStatus ? Self.seenDoneAddresses() : []
+                return Self.build(window: window, core: core ?? [:], seenDone: seenDone) { terminalID in
                     hasCore ? self.terminalTitle(terminalID) : nil
                 }
             }
@@ -86,7 +90,7 @@ final class HerdrAppClient: HerdrBackend {
                     return
                 }
                 self.perform(["space.select", "--id", space.id])
-                self.focusLead(in: space.tabs ?? [], spaceID: space.id, tabID: nil)
+                self.focusLead(in: space, tab: nil)
             }
         }
     }
@@ -100,7 +104,7 @@ final class HerdrAppClient: HerdrBackend {
                     else { continue }
                     self.perform(["space.select", "--id", space.id])
                     self.perform(["tab.select", "--id", tab.id])
-                    self.focusLead(in: [tab], spaceID: space.id, tabID: tab.id)
+                    self.focusLead(in: space, tab: tab)
                     return
                 }
                 Self.logger.notice("App 포커스 생략: 창에 없는 탭 \(tabID, privacy: .public)")
@@ -174,13 +178,17 @@ final class HerdrAppClient: HerdrBackend {
 
     /// 확인이 필요하거나 작업 중인 에이전트가 있으면 그 pane으로 옮긴다. 스페이스·탭 선택만으로는
     /// 창 안의 pane 포커스가 바뀌지 않아, 누르기 전 pane 포커스가 그대로 남기 때문이다.
-    private func focusLead(in tabs: [Tab], spaceID: String, tabID: String?) {
-        let lead = Self.leadTerminal(in: tabs)
+    private func focusLead(in space: Space, tab: Tab?) {
+        let tabs = tab.map { [$0] } ?? space.tabs ?? []
+        let core = !space.isRemote && tabs.contains(where: \.hasSubAgents) ? coreByAddress() : nil
+        let lead = Self.leadTerminal(
+            in: tabs, core: core ?? [:], seenDone: core == nil ? [] : Self.seenDoneAddresses()
+        )
         if let lead {
             perform(["agent.focus", "--terminal", lead])
         }
         Self.logger.notice(
-            "App 포커스: space=\(spaceID, privacy: .public) tab=\(tabID ?? "-", privacy: .public) agent=\(lead ?? "-", privacy: .public)"
+            "App 포커스: space=\(space.id, privacy: .public) tab=\(tab?.id ?? "-", privacy: .public) agent=\(lead ?? "-", privacy: .public)"
         )
     }
 
@@ -195,6 +203,7 @@ final class HerdrAppClient: HerdrBackend {
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
+        Self.logger.error("App 포커스 실패: herdr-app ls에서 창 목록을 읽지 못함")
     }
 
     /// `herdr-app do`를 한 번 실행한다. 창을 막 띄운 직후엔 창이 아직 소켓을 열지
@@ -259,24 +268,25 @@ final class HerdrAppClient: HerdrBackend {
         return result == 0
     }
 
-    /// 창이 응답했을 때의 정규 계층. core는 address별 코어 레코드(cwd 출처)다.
+    /// 창이 응답했을 때의 정규 계층. 코어에서 cwd와 주소로만 온 서브에이전트의 상태를 얻는다.
     static func build(
         window: WindowList,
         core: [String: CoreTerminal],
+        seenDone: Set<String> = [],
         title: (String) -> String?
     ) -> HerdrSnapshotResult {
         var agents: [AgentSlot] = []
         var workspaces: [WorkspaceInfo] = []
         var tabs: [TabInfo] = []
         for (spaceIndex, space) in window.spaces.enumerated() {
-            let isRemote = !(space.machine ?? "").isEmpty
+            let isRemote = space.isRemote
             workspaces.append(WorkspaceInfo(
                 workspaceId: space.id,
                 label: spaceLabel(space),
                 number: spaceIndex + 1
             ))
             for (tabIndex, tab) in (space.tabs ?? []).enumerated() {
-                let refs = flatten(tab.terminals ?? [])
+                let refs = flatten(tab.terminals ?? [], core: isRemote ? [:] : core, seenDone: seenDone)
                 let tabAgents = refs.compactMap {
                     agent($0, space: space, tab: tab, core: core, isRemote: isRemote, title: title)
                 }
@@ -346,9 +356,7 @@ final class HerdrAppClient: HerdrBackend {
                 AgentSlot(
                     name: nil,
                     agent: $0.agent,
-                    agentStatus: seenDone.contains($0.address) && $0.status == AgentStatus.done.rawValue
-                        ? AgentStatus.idle.rawValue
-                        : $0.status ?? "",
+                    agentStatus: $0.displayStatus(seenDone: seenDone),
                     cwd: $0.cwd,
                     focused: false,
                     terminalID: $0.address,
@@ -411,9 +419,30 @@ final class HerdrAppClient: HerdrBackend {
         return space.id
     }
 
-    /// 탭의 터미널과 그 서브에이전트를 차례로 펼친다.
-    private static func flatten(_ refs: [TerminalRef]) -> [TerminalRef] {
-        refs.flatMap { [$0] + flatten($0.subAgents ?? []) }
+    /// 표시와 클릭 모두 같은 순서와 상태로 서브에이전트를 해석한다.
+    private static func flatten(
+        _ refs: [TerminalRef], core: [String: CoreTerminal], seenDone: Set<String>
+    ) -> [TerminalRef] {
+        var result: [TerminalRef] = []
+        func append(_ ref: TerminalRef) {
+            result.append(ref)
+            for child in ref.subAgents ?? [] {
+                switch child {
+                case .inline(let nested):
+                    append(nested)
+                case .address(let address):
+                    guard let record = core[address], isLiveSession(record) else { continue }
+                    result.append(TerminalRef(
+                        terminal: address, pane: nil, status: record.displayStatus(seenDone: seenDone),
+                        app: record.agent, name: nil, subAgents: nil
+                    ))
+                case .unsupported:
+                    continue
+                }
+            }
+        }
+        refs.forEach(append)
+        return result
     }
 
     private static func fallbackGroups(_ core: [CoreTerminal]) -> [FallbackGroup] {
@@ -446,9 +475,11 @@ final class HerdrAppClient: HerdrBackend {
 
     /// 탭들 중 클릭 시 이동할 에이전트 하나. leadRanks가 가장 앞선 에이전트고, 전원
     /// 대기 중이면 nil이라 창이 기억하는 pane 포커스가 그대로 남는다.
-    static func leadTerminal(in tabs: [Tab]) -> String? {
+    static func leadTerminal(
+        in tabs: [Tab], core: [String: CoreTerminal] = [:], seenDone: Set<String> = []
+    ) -> String? {
         var best: (rank: Int, terminal: String)?
-        for ref in tabs.flatMap({ flatten($0.terminals ?? []) }) {
+        for ref in flatten(tabs.flatMap { $0.terminals ?? [] }, core: core, seenDone: seenDone) {
             guard let rank = AgentStatus(rawValue: ref.status ?? "").flatMap({ leadRanks[$0] }) else {
                 continue
             }
@@ -487,6 +518,8 @@ final class HerdrAppClient: HerdrBackend {
         let machine: String?
         let active: Bool?
         let tabs: [Tab]?
+
+        var isRemote: Bool { !(machine ?? "").isEmpty }
     }
 
     struct Tab: Decodable {
@@ -494,6 +527,10 @@ final class HerdrAppClient: HerdrBackend {
         let name: String?
         let active: Bool?
         let terminals: [TerminalRef]?
+
+        var hasSubAgents: Bool {
+            (terminals ?? []).contains { $0.subAgents?.isEmpty == false }
+        }
     }
 
     struct TerminalRef: Decodable {
@@ -502,7 +539,7 @@ final class HerdrAppClient: HerdrBackend {
         let status: String?
         let app: String?
         let name: String?
-        let subAgents: [TerminalRef]?
+        let subAgents: [SubAgent]?
 
         enum CodingKeys: String, CodingKey {
             case terminal
@@ -511,6 +548,25 @@ final class HerdrAppClient: HerdrBackend {
             case app
             case name
             case subAgents = "sub_agents"
+        }
+    }
+
+    /// Herdr 0.1.21은 sub_agents에 터미널 주소를 준다. 객체 형식도 지원하고
+    /// 해석할 수 없는 항목 하나 때문에 창 전체의 스페이스 ID를 잃지 않게 한다.
+    enum SubAgent: Decodable {
+        case address(String)
+        case inline(TerminalRef)
+        case unsupported
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let address = try? value.decode(String.self) {
+                self = .address(address)
+            } else if let terminal = try? value.decode(TerminalRef.self) {
+                self = .inline(terminal)
+            } else {
+                self = .unsupported
+            }
         }
     }
 
@@ -525,6 +581,12 @@ final class HerdrAppClient: HerdrBackend {
         let state: String?
         let status: String?
         let whereLabel: String?
+
+        func displayStatus(seenDone: Set<String>) -> String {
+            status == AgentStatus.done.rawValue && seenDone.contains(address)
+                ? AgentStatus.idle.rawValue
+                : status ?? ""
+        }
 
         enum CodingKeys: String, CodingKey {
             case address
