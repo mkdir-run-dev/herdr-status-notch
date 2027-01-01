@@ -27,9 +27,10 @@ targets:
         # 한국어·영어 지원. 문자 자체는 코드 표(AppText)가 주고 이 선언은
         # 시스템에 앱이 다루는 언어를 알린다.
         CFBundleLocalizations: [en, ko]
-        # 런치패드·아이콘 노출을 위해 plist는 일반 앱으로 둔다. Dock 숨김은
-        # 런타임에 AppDelegate가 accessory로 전환한다.
-        LSUIElement: NO
+        # plist 단계부터 보조 앱으로 등록한다. 런타임 accessory 전환만으로는
+        # MenuBarExtra 창을 열 때 시스템이 앱을 regular로 되돌려 cmd+tab에
+        # 다시 잡히므로, LSUIElement로 확정해 둔다.
+        LSUIElement: YES
         # 버전은 빌드 세팅(MARKETING_VERSION·CURRENT_PROJECT_VERSION)이
         # 단일 출처다. plist 값은 변수로 연결해 여기서 따로 관리하지 않는다.
         CFBundleShortVersionString: $(MARKETING_VERSION)

@@ -53,9 +53,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var modeSwitchPrompt: ModeSwitchPromptController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // plist는 일반 앱으로 두어 런치패드·아이콘에 노출하고, 런타임에
-        // accessory로 바꿔 Dock 아이콘만 숨긴다.
-        NSApp.setActivationPolicy(.accessory)
+        // Dock·cmd+tab 숨김은 plist의 LSUIElement가 담당한다. 런타임 전환은
+        // MenuBarExtra 활성화 때 regular로 되돌려져 cmd+tab에 다시 잡혔다.
         panelController = NotchPanelController(store: store)
         chipBar = ChipBarManager(store: store)
         modeSwitchPrompt = ModeSwitchPromptController(store: store)
