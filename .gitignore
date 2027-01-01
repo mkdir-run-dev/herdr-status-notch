@@ -18,3 +18,8 @@ HerdrStatusNotch-Info.plist
 
 # 배포 산출물
 dist/
+
+.env
+.env.*
+!.env.example
+!.env.sample
